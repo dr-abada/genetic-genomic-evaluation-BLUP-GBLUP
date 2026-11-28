@@ -1,0 +1,218 @@
+---
+title: "Genetic and genomic evaluation: pedigree BLUP from first principles vs SNP-BLUP and GBLUP"
+author: "Ali ABADA"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+```{r packages}
+library(dplyr)
+library(MASS)
+library(ggplot2)
+library(tidyr)
+library(rrBLUP)
+
+# Paths are relative to this file (knit from analysis/)
+pathSource  <- "../R/"
+pathFile    <- "../data/"
+pathResults <- "../results/"
+dir.create(pathResults, showWarnings = FALSE)
+
+source(paste0(pathSource, "functions.R"))
+set.seed(1235)
+```
+
+## Data
+
+The population was simulated in `01_simulate_breeding_scheme.Rmd` (MoBPS): 12 generations of
+500 animals (6,000 in the pedigree), phenotypic selection with 25 sires and 125 dams per generation,
+one additive trait with 800 QTL and heritability h² = 0.35. Generations 9–12 (2,000 animals) are
+genotyped for 20,800 SNPs; generations 9–11 (1,500 animals) have a phenotype and generation 12
+(500 selection candidates) has none.
+
+```{r data}
+h2     <- 0.35
+lambda <- (1 - h2) / h2           # residual / genetic variance ratio
+
+pedigree <- read.table(paste0(pathFile, "Ped.txt"), header = TRUE)
+colnames(pedigree) <- c("animal_ID", "sire_ID", "dam_ID")
+pedigree$generation <- determine_generation(pedigree)
+
+Perf_F <- read.table(paste0(pathFile, "Perf_F.txt"), header = TRUE)
+colnames(Perf_F) <- c("Perf", "TBV", "EBV", "F", "animal_ID")
+
+# Genetic variance estimated from the TBV of the first 500 genotyped animals, as in the practical
+sigma2_g   <- var(Perf_F$TBV[1:500])
+sigma2_res <- sigma2_g * (1 - h2) / h2
+
+Pheno <- Perf_F %>% dplyr::select(animal_ID, Perf) %>% filter(!is.na(Perf))
+Pheno <- merge(Pheno, pedigree, by = "animal_ID")
+
+table(pedigree$generation)
+```
+
+## 1. Pedigree BLUP, built from first principles
+
+Model: y = 1μ + Zu + e, with var(u) = Aσ²g and var(e) = Iσ²e.
+The numerator relationship matrix **A** is built with the tabular method, its inverse directly with
+**Henderson's rules** (accounting for inbreeding), and the mixed-model equations are solved explicitly.
+
+```{r A_matrix}
+matA       <- matA_construction_fast(pedigree)
+inbreeding <- diag(matA) - 1
+matAinv    <- Ainv_construction(pedigree, inbreeding)
+
+# Sanity check on a small block: A %*% A^-1 should be the identity
+max(abs((matA %*% matAinv)[1:50, 1:50] - diag(50)))
+```
+
+```{r MME}
+n    <- nrow(pedigree)
+matX <- matrix(1, nrow(Pheno), 1)
+matZ <- construct_incidenceMatrixZ(Pheno, pedigree)
+vecY <- matrix(Pheno$Perf, ncol = 1)
+
+LHS <- rbind(cbind(crossprod(matX),        crossprod(matX, matZ)),
+             cbind(crossprod(matZ, matX),  crossprod(matZ) + lambda * matAinv))
+RHS <- rbind(crossprod(matX, vecY), crossprod(matZ, vecY))
+
+# LHS is symmetric positive definite: Cholesky inversion is much faster than solve()
+inverseLHS <- chol2inv(chol(LHS))
+vecSOL     <- inverseLHS %*% RHS
+
+data_EvalGenet <- data.frame(
+  animal_ID  = pedigree$animal_ID,
+  generation = pedigree$generation,
+  EBV_BLUP   = vecSOL[-1],
+  PEV        = diag(inverseLHS)[-1] * sigma2_res
+)
+data_EvalGenet$CD_ind <- 1 - data_EvalGenet$PEV / (diag(matA) * sigma2_g)
+data_EvalGenet <- merge(data_EvalGenet, Perf_F[, c("animal_ID", "TBV", "Perf")],
+                        by = "animal_ID", all.x = TRUE)
+data_EvalGenet <- data_EvalGenet[order(data_EvalGenet$animal_ID), ]
+```
+
+## 2. Genomic evaluations (rrBLUP)
+
+```{r genotypes}
+geno_all <- ped_to_geno(pathFile = pathFile, prefixFile = "population")
+geno     <- as.matrix(geno_all[, 7:ncol(geno_all)]) - 1   # coding -1 / 0 / 1
+
+# QTL are known in a simulation but not in real data: remove them from the marker set
+beta <- read.table(paste0(pathFile, "QTLEffects.txt"), header = TRUE)
+geno <- geno[, -beta$Overall.position]
+
+# Genotyped animals must be in the same order as Perf_F (generations 9-12)
+stopifnot(nrow(geno) == nrow(Perf_F))
+genotyped <- data_EvalGenet$animal_ID %in% Perf_F$animal_ID
+dim(geno)
+```
+
+### 2.1 SNP-BLUP
+
+```{r snpblup}
+snp_fit <- mixed.solve(y = Pheno$Perf, Z = geno[!is.na(Perf_F$Perf), ])
+data_EvalGenet$EBV_SNPBLUP <- NA
+data_EvalGenet$EBV_SNPBLUP[genotyped] <- (geno %*% snp_fit$u)[, 1]
+```
+
+### 2.2 GBLUP
+
+```{r gblup}
+GRM     <- A.mat(geno)
+gblup   <- mixed.solve(y = Perf_F$Perf, K = GRM)   # NA phenotypes (generation 12) are predicted
+data_EvalGenet$EBV_GBLUP <- NA
+data_EvalGenet$EBV_GBLUP[genotyped] <- gblup$u
+
+# REML heritability estimated by GBLUP (to compare with the simulated h2 = 0.35)
+h2_GBLUP <- gblup$Vu / (gblup$Vu + gblup$Ve)
+h2_GBLUP
+```
+
+## 3. Results
+
+Accuracy is measured as the realised reliability r²(EBV, TBV) within each generation. The slope of
+the regression of TBV on EBV measures dispersion bias (1 = unbiased).
+
+```{r results}
+methods <- c(BLUP = "EBV_BLUP", `SNP-BLUP` = "EBV_SNPBLUP", GBLUP = "EBV_GBLUP")
+
+acc <- expand.grid(generation = 9:12, method = names(methods), stringsAsFactors = FALSE)
+acc$r2 <- NA; acc$slope <- NA
+for (i in seq_len(nrow(acc))) {
+  d <- data_EvalGenet[data_EvalGenet$generation == acc$generation[i], ]
+  e <- d[[methods[acc$method[i]]]]
+  acc$r2[i]    <- cor(e, d$TBV)^2
+  acc$slope[i] <- coef(lm(d$TBV ~ e))[2]
+}
+acc$mean_CD_ind <- ifelse(acc$method == "BLUP",
+  tapply(data_EvalGenet$CD_ind, data_EvalGenet$generation, mean)[as.character(acc$generation)], NA)
+
+acc <- acc %>% mutate(across(c(r2, slope, mean_CD_ind), ~ round(.x, 3)))
+write.csv(acc, paste0(pathResults, "accuracy_by_generation.csv"), row.names = FALSE)
+knitr::kable(acc)
+```
+
+```{r fig_accuracy, fig.width=7, fig.height=4}
+p1 <- ggplot(acc, aes(factor(generation), r2, fill = method)) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.75) +
+  labs(x = "Generation (12 = candidates without phenotype)",
+       y = expression(r^2 ~ "(EBV, TBV)"), fill = NULL,
+       title = "Realised reliability of breeding values by generation") +
+  theme_minimal(base_size = 12)
+ggsave(paste0(pathResults, "accuracy_by_generation.png"), p1, width = 7, height = 4, dpi = 200)
+p1
+```
+
+```{r fig_candidates, fig.width=9, fig.height=3.5}
+g12 <- data_EvalGenet %>% filter(generation == 12) %>%
+  pivot_longer(c(EBV_BLUP, EBV_SNPBLUP, EBV_GBLUP), names_to = "method", values_to = "EBV") %>%
+  mutate(method = sub("EBV_", "", method))
+p2 <- ggplot(g12, aes(EBV, TBV)) +
+  geom_point(alpha = 0.3, size = 0.8) +
+  geom_smooth(method = "lm", se = FALSE) +
+  facet_wrap(~ method, scales = "free_x") +
+  labs(title = "Generation 12 selection candidates: EBV vs true breeding value") +
+  theme_minimal(base_size = 12)
+ggsave(paste0(pathResults, "candidates_EBV_vs_TBV.png"), p2, width = 9, height = 3.5, dpi = 200)
+p2
+```
+
+```{r fig_inbreeding, fig.width=6, fig.height=3.5}
+F_gen <- data.frame(generation = pedigree$generation, F = inbreeding) %>%
+  group_by(generation) %>% summarise(mean_F = mean(F))
+p3 <- ggplot(F_gen, aes(generation, mean_F)) + geom_line() + geom_point() +
+  labs(x = "Generation", y = "Mean pedigree inbreeding (F)",
+       title = "Inbreeding under phenotypic selection") +
+  theme_minimal(base_size = 12)
+ggsave(paste0(pathResults, "inbreeding_by_generation.png"), p3, width = 6, height = 3.5, dpi = 200)
+p3
+```
+
+## 4. Interpretation
+
+- **Generation 12 (candidates) has the lowest pedigree-BLUP accuracy**
+  (r² = `r acc$r2[acc$method=="BLUP" & acc$generation==12]`): these animals have no phenotype, so
+  their pedigree EBV is only their parent average. Pedigree information cannot capture the
+  Mendelian sampling term, which is half of the genetic variance.
+- **Genomic models recover part of the Mendelian sampling** because candidates' own genotypes are
+  informative: in generation 12, r² is `r acc$r2[acc$method=="SNP-BLUP" & acc$generation==12]`
+  for SNP-BLUP and `r acc$r2[acc$method=="GBLUP" & acc$generation==12]` for GBLUP.
+- **SNP-BLUP and GBLUP are equivalent models** (correlation of their EBV in generation 12:
+  `r round(cor(data_EvalGenet$EBV_SNPBLUP[data_EvalGenet$generation==12], data_EvalGenet$EBV_GBLUP[data_EvalGenet$generation==12]), 3)`),
+  as expected from theory.
+- **The mean individual CD and the realised r² differ.** The theoretical CD is computed against the
+  base-population genetic variance, whereas the realised r² is computed within a selected generation,
+  where genetic variance has been reduced by selection (Bulmer effect) and by inbreeding.
+- **GBLUP estimated h² = `r round(h2_GBLUP, 3)`** by REML, compared with the simulated 0.35.
+
+```{r session}
+sessionInfo()
+```

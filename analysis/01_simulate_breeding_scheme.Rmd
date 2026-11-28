@@ -1,0 +1,418 @@
+---
+title: "Simulation of a breeding scheme and diversity analysis"
+author: "ABADA ALI"
+date: "2026-10-09"
+output:
+  pdf_document: default
+  html_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+#library(RandomFieldsUtils)
+#library(miraculix)
+library(MoBPS)
+library(rmarkdown)
+library(tidyverse)
+library(tibble)
+library(knitr)
+library(detectRUNS)
+```
+
+# Simulations
+
+## Initialization
+
+First, you need to initialize your simulations by setting their parameters.
+You also need a starting point.
+
+### Founders
+
+The founders are the set of inividuals from which you will start your simulations.
+In this case we would likle to start with a credible genetic structure of the population.
+
+```{r Creation_Fondateurs, echo=TRUE, results='hide', include=TRUE}
+
+#############################################
+# Simulation of the founder population (LD) #
+#############################################
+
+# Simulating the LD starting with 150 generations of random mating 
+# of 500 individuals (sex ratio = 0.5) and final population of 2000 individuals
+# 20800 SNP, 4 chromosomes, 2 Morgans each
+
+ngen_LD=30
+nb_SNP=20800
+Init_Ind=150
+Final_Ind=500
+NbChrom=4
+ChromLght=2
+
+
+datafounder <- founder.simulation(nindi=Init_Ind,
+                                  nfinal=Final_Ind,
+                                  nsnp=nb_SNP,
+                                  chr.nr=NbChrom,
+                                  chromosome.length=ChromLght,
+                                  sex.quota = 0.5,
+                                  n.gen=ngen_LD,
+                                  big.output= T,
+                                  plot=T)
+
+```
+### Trait creation
+
+Now you need to choose how many traits you will simulate. 
+In addition, you need to specify their genetic and phenotypic parameters.
+Furthermore, the genetic architecture will be define at this step.
+
+```{r creating the traits}
+# Creation of the founder population and setting the genetic architecture :
+# 1 single trait consisting of 800 additive QTL and a given genetic variance, (VG),
+#of 100 a mean of 0, and all individuals being genotyped
+
+# Phenotypic parameters (standard deviation & variance)
+
+sigma_P <- 100
+
+VP <- sigma_P^2
+
+# Genetic paramaters (heritability & genetic variance and s.d.)
+
+h2 <- 0.35
+VG <- h2*VP
+Sigma_G <- sqrt(VG)
+
+# Residual variance
+
+VE= VP-VG
+
+# Creating trait and founder generation
+
+pop<-creating.diploid(dataset=datafounder[[1]],
+                      map=datafounder[[2]],
+                      sex.quota = 0.5,
+                      name.cohort = "Founder",
+                      share.genotyped = 1
+                    )
+
+pop<-creating.trait(pop,
+                    trait.name="Trait",
+                    n.additive = 800,
+                    n.dominant = 0,
+                    mean.target = 0,
+                    var.target=VG,
+                    dominant.only.positive = TRUE,
+                    var.additive.l = 0.5,
+                    var.dominant.l = 0.5
+)
+
+get.variance(pop, gen = 1)
+
+```
+
+### First generation of the breeding scheme
+
+At this step you will really initiate your simulation by creating a first round of selection and their descent.
+Please 
+
+```{r Creating_G1, echo=TRUE, results='hide', , include=TRUE}
+
+# Here you set the dimension of your breeding scheme
+
+# Selection rate parameters for male (M) and 
+#female (F) candidates at each cycle of selection
+Ncand_M<-250 # Number of male candidates
+Nsel_M<-25 # Number of selected males (i.e. sires)
+Ncand_F<-250 # Number of female candidates
+Nsel_F<-125 # Number of selected females (i.e. dams)
+pop_size = c(Ncand_M, Ncand_F) # number of newborn males / females per mating
+sel_size = c(Nsel_M, Nsel_F) # number of selected males / females per mating
+
+
+# Creation of G1
+pop<-breeding.diploid(pop,
+                      breeding.size = pop_size, # Number of individuals to create
+                      selection.criteria = "random", # On which criteria 
+                      #to select sires and dams
+                      selection.m.cohorts = "Founder_M", # Which cohort for sires
+                      selection.f.cohorts = "Founder_F", # Which cohort for dams
+                      # Avoid full-sib mating
+                      avoid.mating.fullsib = T,
+                      # Avoid half-sib mating
+                      avoid.mating.halfsib = T,
+                      heritability = h2,
+                      share.genotyped = 1, # All individuals are genotyped
+                      add.gen = 2, # To which generation to add 
+                      #the newly created individuals
+                      name.cohort = "G1" # Name of the new cohort 
+                      #(_M and _F will be added for males and females)
+)
+
+# Evaluate G1
+
+pop<-breeding.diploid(pop,
+                      bve = T,
+                      # Individuals to consider for evaluation
+                      #(Geno + Pheno = RefPop ; Geno = Evaluate)
+                      bve.gen = c(1,2),
+                      remove.effect.position = T,
+                      # Do not consider QTL in the evaluation procedure
+                      phenotyping = "all"
+                      # Phenotyping of all individuals (Founder + G1)
+)
+
+
+```
+### Subsequent generations of selection
+
+A simple loop can be used to simulate the following generations.
+We simulate phenotypes only for the parental generation, while the descendants are evaluated solely based on their genotypes.
+The parameter *bve.gen* allows specifying which individuals are included in the evaluation (the same applies when targeting a specific cohort or database).
+The type of evaluation performed depends on the information available:
+  -	GBLUP: When all individuals are genotyped (using the derivation of a G matrix). Animals with phenotypes are used as the training population, while the others are evaluated based solely on their genotypes.
+  -	BLUP: When no genotypes are available (using the derivation of an A matrix).
+  -	Single-step GBLUP: When there is a combination of genotyped and non-genotyped animals, with the derivation of the H matrix.
+
+```{r Simple_Selection, echo=TRUE, results='hide', include=TRUE}
+
+# Selection
+
+ngen_SEL <- 10
+
+for (i in 1:ngen_SEL){
+
+  # Create a new cohort at each loop with name Gi_M or Gi_F
+  # depending on the sex, with i the number of the generation
+  # however the real number of the generation is i+1 since
+  # we created a founder generation
+  
+  pop<-breeding.diploid(pop,
+                        breeding.size = pop_size,
+                        selection.size = sel_size,
+                        selection.m.cohorts = paste0("G", i,"_M"),
+                        selection.f.cohorts = paste0("G", i,"_F"),
+                        selection.criteria = "pheno",
+                        add.gen = i+2,
+                        share.genotyped = 1,
+                        share.phenotyped = 1,
+                        name.cohort = paste0("G",i+1),
+                        phenotyping = "non_obs"
+  )
+
+# # Evaluation
+#     pop<-breeding.diploid(pop,
+#                         bve=T,
+#                         #rrblup.bve = T,
+#                         bve.gen = c(i,i+1,i+2),
+#                         remove.effect.position = T
+#   )
+#   
+}
+
+```
+### Extraction / Export of results
+
+```{r Extracting}
+
+######################
+#  Perf, TBV and EBV #
+######################
+
+# extraction of data
+rbind(Perf=get.pheno(pop,gen=9:12), TBV=get.bv(pop,gen=9:12), EBV=get.bve(pop,gen=9:12))|>t()|>as_tibble()->data
+colnames(data)<-c("Perf", "TBV", "EBV")
+
+# check
+
+apply(data,2,mean)
+apply(data,2,sd)
+
+# Compute inbreeding
+
+inbreeding.emp(population = pop, gen=9:12) -> F
+
+# Merge F and names
+
+data$F<-F
+
+data$Ind<-names(F)
+
+# Print file
+
+write.table(data, col.names = TRUE, row.names = FALSE, dec=".", sep="\t", file="../data/Perf_F.txt")
+
+#############################
+# QTL effects and locations #
+#############################
+
+# Extract values
+
+QTL<-get.qtl.effects(population = pop)[[1]][[1]]
+
+# Print table
+
+write.table(QTL, col.names = TRUE, dec=".", row.names = FALSE, file="../data/QTLEffects.txt")
+
+#####################
+# Map, pedigree and genotypes #
+#####################
+
+# Extract the map data
+
+get.map(pop) -> MAP
+
+# Check
+
+head(MAP)
+
+# Extract the genotypes
+
+get.pedmap(population = pop, gen=9:12)
+# move the PLINK files into data/
+file.rename("population.ped", "../data/population.ped")
+file.rename("population.map", "../data/population.map")
+
+# Extract the pedigree
+
+get.pedigree(population = pop, gen = 1:12, depth = 1) -> PED
+
+write.table(PED, file= "../data/Ped.txt", col.names = TRUE, row.names = FALSE, sep="\t")
+
+```
+
+Creation of functions for extracting data from simulated populations
+
+```{r Analysis_functions, echo=F, include=T, results='hide'}
+
+################################################
+# Creation of a function to extract T- and EBV #
+################################################
+
+TEBV <- function(Pop, gen){
+
+# Extract the values (mean and SD of both EBV and TBV)
+
+EBV_tmp<-list()
+TBV_tmp<-list()
+for (i in gen){
+
+  EBV_tmp[[i]]<-get.bve(Pop, gen = i)
+
+  TBV_tmp[[i]]<-get.bv(Pop, gen = i)
+}
+
+# Compute mean and sd for EBVs
+
+lapply(EBV_tmp, mean, na.rm=T) |>
+  unlist() ->
+  EBV_mean
+
+lapply(EBV_tmp, sd, na.rm=T) |> 
+  unlist() -> 
+  EBV_sd
+
+EBV <- tibble(Gen=gen,
+              EBV_mean,
+              EBV_sd)
+
+# Idem for TBV
+
+lapply(TBV_tmp, mean) |>
+  unlist() ->
+  TBV_mean
+
+lapply(TBV_tmp, sd) |> 
+  unlist() -> 
+  TBV_sd
+
+TBV <- tibble(Gen=gen,
+              TBV_mean,
+              TBV_sd)
+
+Res <- full_join(EBV,TBV,by="Gen")
+
+return(Res)
+
+}
+
+
+```
+
+```{r Diagnosis, echo=TRUE, , include=TRUE, results='hide'}
+
+# Graphical check of the values (Phenotypes, TBV, EBV)
+
+bv.development(pop,
+               gen=1:(ngen_SEL+2))
+
+# Extraction TBV and EBV
+
+TEBVres <- TEBV(pop, gen = 1:(ngen_SEL+2))
+
+kable(TEBVres, caption = "Table of estimated and true breeding values", digits = 2)
+
+```
+
+## Diversity analysis
+
+### Inbreeding and kinship 
+
+First, you will check the evolution of kinship.
+Then you will do the same with inbreeding.
+
+### Using simulation information
+
+```{r diversity_analysis}
+# Evolution of kinship
+# and put the results in a table
+
+Kin<-kinship.development(pop,
+                    gen = 1:(ngen_SEL+2),
+                    ibd.obs = 1000,
+                    hbd.obs = 400
+                    )
+
+kable(tibble(Generation=1:(ngen_SEL+2),
+             Kinship = Kin[,1]), 
+      digits = 2,
+      caption = "Evolution of kinship over time")
+
+
+
+```
+
+### Using RoH information
+
+For these part you will compute the inbreeding coefficients using runs of homozygosity.
+For that you will use the package detectRUNS and the function concsecutiveRUNS.run().
+
+```{r ROH}
+
+# Détection des RoHs
+ROH <- consecutiveRUNS.run(
+  genotypeFile = "../data/population.ped",
+  mapFile = "../data/population.map",
+  minSNP = 100,
+  ROHet = FALSE,
+  minLengthBps = 80000,
+  maxOppRun = 1,
+  maxMissRun = 0
+)
+
+# Graphe
+plot_Runs(runs = ROH)
+
+# Calcul des F (à partir des RoH)
+Froh <- Froh_inbreeding(runs = ROH, mapFile = "../data/population.map", genome_wide = TRUE)
+
+# Calcul de l'espace entre les SNP
+Dist1 <- MAP |> 
+  as_tibble() |>
+  filter(Chromosome == 1) |>
+  select(c(`BP position`))
+
+as.numeric(unlist(as.vector(Dist1[2:nrow(Dist1),])))-as.numeric(unlist(as.vector(Dist1[1:(nrow(Dist1)-1),])))
+
+```
+
