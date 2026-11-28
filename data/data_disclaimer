@@ -1,0 +1,11 @@
+## Data availability and disclaimer
+
+The data used in this project (pedigree, phenotypes, genotypes and QTL effects) were provided
+within the MSc PRIAM course (Université Paris-Saclay / AgroParisTech / INRAE) and are **not
+publicly available**. They are therefore not included in this repository. The code is shared to
+document the methods and the analysis workflow only.
+
+This project was carried out **for academic training purposes only**. The results come from a
+simulated population and do not describe any real animal population or breeding programme.
+Course materials (practical structure and helper functions) remain the property of their authors
+and are reproduced here with credit.
