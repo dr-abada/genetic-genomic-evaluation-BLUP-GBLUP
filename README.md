@@ -26,7 +26,6 @@ Accuracy is assessed against the **true breeding values** known from the simulat
 
 ## Results
 
-![Reliability by generation](results/accuracy_by_generation.png)
 
 The full table (r², regression slope of TBV on EBV, and mean theoretical CD) is written to
 `results/accuracy_by_generation.csv`. The figures and interpretation are in the rendered report
@@ -42,7 +41,6 @@ Main points:
   genetic variance, while r² is computed within selected generations, where selection
   (Bulmer effect) and inbreeding have reduced genetic variance.
 
-![Inbreeding](results/inbreeding_by_generation.png)
 
 ## Repository structure
 
