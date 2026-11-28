@@ -26,12 +26,10 @@ Accuracy is assessed against the **true breeding values** known from the simulat
 
 ## Results
 
+Running `02_genetic_genomic_evaluation.Rmd` writes the figures to `results/` and the full table
+(r², regression slope of TBV on EBV, and mean theoretical CD) to `results/accuracy_by_generation.csv`.
 
-The full table (r², regression slope of TBV on EBV, and mean theoretical CD) is written to
-`results/accuracy_by_generation.csv`. The figures and interpretation are in the rendered report
-`analysis/02_genetic_genomic_evaluation.html`.
-
-Main points:
+What the comparison shows, from theory (the analysis reports the numbers):
 - **For candidates without phenotypes (generation 12), pedigree BLUP can only use the parent average.**
   It cannot capture the Mendelian sampling term, which is half of the genetic variance.
 - **Genomic models recover part of the Mendelian sampling from the candidates' own genotypes**, so
@@ -41,7 +39,6 @@ Main points:
   genetic variance, while r² is computed within selected generations, where selection
   (Bulmer effect) and inbreeding have reduced genetic variance.
 
-
 ## Repository structure
 
 ```
@@ -49,14 +46,25 @@ Main points:
 ├── analysis/
 │   ├── 01_simulate_breeding_scheme.Rmd         # MoBPS simulation + runs of homozygosity (detectRUNS)
 │   └── 02_genetic_genomic_evaluation.Rmd       # BLUP / SNP-BLUP / GBLUP and accuracy comparison
-├── data/                                       # Ped.txt, Perf_F.txt, QTLEffects.txt, population.map
+├── data/                                       # not included (private course data, see below)
 └── results/                                    # Figures and accuracy table (created by the analysis)
 ```
 
-`data/population.ped` (166 MB of genotypes) is **not** in the repository because it exceeds GitHub's
-file size limit. Re-create it by running `01_simulate_breeding_scheme.Rmd`, which writes it into `data/`.
+## Data availability and disclaimer
+
+The data used in this project (pedigree, phenotypes, genotypes and QTL effects) were provided
+within the MSc PRIAM course (Université Paris-Saclay / AgroParisTech / INRAE) and are **not
+publicly available**. They are therefore not included in this repository. The code is shared to
+document the methods and the analysis workflow only.
+
+This project was carried out **for academic training purposes only**. The results come from a
+simulated population and do not describe any real animal population or breeding programme.
+Course materials (practical structure and helper functions) remain the property of their authors
+and are reproduced here with credit.
 
 ## How to run
+
+With the course data placed in `data/`:
 
 ```r
 install.packages(c("MoBPS", "detectRUNS", "rrBLUP", "dplyr", "tidyr", "ggplot2", "MASS", "rmarkdown"))
