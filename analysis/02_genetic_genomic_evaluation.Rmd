@@ -1,7 +1,7 @@
 ---
 title: "Genetic and genomic evaluation: pedigree BLUP from first principles vs SNP-BLUP and GBLUP"
 author: "Ali ABADA"
-date: "`r Sys.Date()`"
+date: "2026-10-09"
 output:
   html_document:
     toc: true
